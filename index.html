@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Photo Booth</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{min-height:100%}
+body{background:repeating-linear-gradient(90deg,#0f4c4a 0 36px,#0b3b3a 36px 72px);color:#fff8ec;font:16px/1.4 Futura,"Trebuchet MS",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:10px;padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom))}
+h1{font-size:26px;font-weight:700;letter-spacing:.01em}
+section{width:min(100%,560px);display:flex;flex-direction:column;align-items:center;gap:10px}
+#stage{position:relative;width:100%;aspect-ratio:4/3;background:#000;border:6px solid #fff8ec;border-radius:6px;overflow:hidden}
+video{width:100%;height:100%;object-fit:cover}
+video.mirror{transform:scaleX(-1)}
+#count{position:absolute;inset:0;display:grid;place-items:center;font-size:34vmin;font-weight:700;text-shadow:0 4px 30px #000a;pointer-events:none}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center}
+button,select,input[type=color]{font:inherit;color:#fff8ec;background:#0b3b3a;border:2px solid #fff8ec;border-radius:8px;padding:8px 12px;min-height:44px}
+input[type=color]{width:48px;padding:2px}
+button{cursor:pointer;font-weight:700}
+button:disabled{opacity:.5}
+button:focus-visible,select:focus-visible{outline:3px solid #ffd54a;outline-offset:2px}
+#go{width:84px;height:84px;border-radius:50%;background:#e63946;border:6px solid #fff8ec;font-size:0}
+#cv{width:auto;max-width:100%;max-height:64vh;border-radius:4px;box-shadow:0 8px 30px #0008}
+#qrv{position:fixed;inset:0;background:#000b;display:grid;place-items:center;padding:20px}
+#qrv>div{background:#fff8ec;color:#111;border-radius:12px;padding:20px;text-align:center}
+#qrimg{width:min(70vw,300px);image-rendering:pixelated}
+#toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);background:#fff8ec;color:#111;padding:10px 16px;border-radius:8px;max-width:90vw;opacity:0;transition:opacity .3s;pointer-events:none}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<h1>Photo Booth</h1>
+
+<section id="camv">
+  <div id="stage"><video id="v" autoplay playsinline muted></video><div id="count"></div><div id="flash"></div></div>
+  <p id="info" aria-live="polite">Pilih pengaturan, lalu tekan tombol merah.</p>
+  <div id="ctl" class="row">
+    <select id="f" aria-label="Filter"><option value="normal">Normal</option><option value="bw">Hitam putih</option><option value="sepia">Sepia</option><option value="warm">Hangat</option></select>
+    <select id="n" aria-label="Jumlah foto"><option value="3">3 foto</option><option value="4">4 foto</option><option value="2">2 foto</option></select>
+    <select id="t" aria-label="Timer"><option value="3">Timer 3 dtk</option><option value="5">Timer 5 dtk</option><option value="2">Timer 2 dtk</option></select>
+    <input id="bg" type="color" value="#ffffff" aria-label="Warna bingkai">
+    <button id="flip" aria-label="Ganti kamera">Balik kamera</button>
+    <button id="go" aria-label="Mulai foto">Mulai</button>
+  </div>
+</section>
+
+<section id="res" hidden>
+  <canvas id="cv"></canvas>
+  <div class="row">
+    <button id="save">Simpan foto</button>
+    <button id="qr">Buat QR code</button>
+    <button id="again">Foto lagi</button>
+  </div>
+</section>
+
+<div id="qrv" hidden><div><img id="qrimg" alt="QR code unduh foto"><p>Scan untuk mengunduh foto</p><p><small>Ketuk di mana saja untuk menutup</small></p></div></div>
+<div id="toast" role="status"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+// ===== PENGATURAN =====
+// QR code butuh foto yang di-upload ke internet (QR hanya menyimpan link).
+// Isi dua nilai ini dengan akun Cloudinary gratis (upload preset harus "Unsigned").
+const CFG = { cloud: '', preset: '', title: 'Photo Booth' };
+// ======================
+
+const $ = s => document.querySelector(s);
+const v = $('#v'), cnt = $('#count'), fl = $('#flash');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const FX = { normal: 'none', bw: 'grayscale(1)', sepia: 'sepia(.8)', warm: 'sepia(.3) saturate(1.4)' };
+let facing = 'user', filt = 'normal', busy = false, blob = null;
+
+function toast(t) {
+  const e = $('#toast'); e.textContent = t; e.style.opacity = 1;
+  clearTimeout(toast.id); toast.id = setTimeout(() => e.style.opacity = 0, 3500);
+}
+
+async function cam() {
+  if (v.srcObject) v.srcObject.getTracks().forEach(t => t.stop());
+  try {
+    v.srcObject = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
+    v.classList.toggle('mirror', facing === 'user');
+  } catch (e) { toast('Kamera tidak bisa dibuka. Buka lewat HTTPS dan izinkan akses kamera.'); }
+}
+
+// Filter lewat piksel supaya jalan juga di Safari/iPad
+function tone(x, w, h, m) {
+  if (m === 'normal') return;
+  const d = x.getImageData(0, 0, w, h), p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const g = .3 * p[i] + .59 * p[i + 1] + .11 * p[i + 2];
+    if (m === 'bw') p[i] = p[i + 1] = p[i + 2] = g;
+    else if (m === 'sepia') { p[i] = g * 1.1 + 20; p[i + 1] = g * .95 + 8; p[i + 2] = g * .75; }
+    else { p[i] = p[i] * 1.08 + 8; p[i + 2] = p[i + 2] * .92; }
+  }
+  x.putImageData(d, 0, 0);
+}
+
+function snap() {
+  const W = 810, H = 608, c = document.createElement('canvas'), x = c.getContext('2d');
+  const w = v.videoWidth, h = v.videoHeight;
+  c.width = W; c.height = H;
+  const r = w / h > 4 / 3 ? [(w - h * 4 / 3) / 2, 0, h * 4 / 3, h] : [0, (h - w * .75) / 2, w, w * .75];
+  if (facing === 'user') { x.translate(W, 0); x.scale(-1, 1); }
+  x.drawImage(v, ...r, 0, 0, W, H);
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  tone(x, W, H, filt);
+  return c;
+}
+
+function strip(a) {
+  const th = 608, W = 900, M = 45, G = 30, H = M + a.length * (th + G) + 110;
+  const c = $('#cv'), x = c.getContext('2d'), bg = $('#bg').value;
+  c.width = W; c.height = H;
+  x.fillStyle = bg; x.fillRect(0, 0, W, H);
+  a.forEach((s, i) => x.drawImage(s, M, M + i * (th + G)));
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(bg.substr(i, 2), 16));
+  x.fillStyle = r * .3 + g * .59 + b * .11 > 140 ? '#111' : '#fff';
+  x.textAlign = 'center';
+  x.font = '700 44px Futura,"Trebuchet MS",system-ui,sans-serif';
+  x.fillText(CFG.title, W / 2, H - 62);
+  x.font = '26px Futura,"Trebuchet MS",system-ui,sans-serif';
+  x.fillText(new Date().toLocaleDateString('id-ID', { dateStyle: 'long' }), W / 2, H - 24);
+  c.toBlob(bl => { blob = bl; $('#camv').hidden = true; $('#res').hidden = false; }, 'image/jpeg', .88);
+}
+
+async function go() {
+  if (busy || !v.videoWidth) return toast('Kamera belum siap.');
+  busy = true; $('#ctl').hidden = true;
+  const n = +$('#n').value, shots = [];
+  for (let i = 0; i < n; i++) {
+    $('#info').textContent = `Foto ${i + 1} dari ${n}`;
+    for (let s = +$('#t').value; s > 0; s--) { cnt.textContent = s; await wait(1000); }
+    cnt.textContent = '';
+    fl.style.transition = 'none'; fl.style.opacity = 1;
+    shots.push(snap()); await wait(60);
+    fl.style.transition = 'opacity .5s'; fl.style.opacity = 0;
+    await wait(700);
+  }
+  strip(shots);
+}
+
+$('#go').onclick = go;
+$('#f').onchange = e => v.style.filter = FX[filt = e.target.value];
+$('#flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; cam(); };
+$('#again').onclick = () => {
+  busy = false; $('#res').hidden = true; $('#camv').hidden = false;
+  $('#ctl').hidden = false; $('#info').textContent = 'Pilih pengaturan, lalu tekan tombol merah.';
+};
+$('#save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = `photobooth-${Date.now()}.jpg`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+$('#qr').onclick = async e => {
+  if (!CFG.cloud || !CFG.preset) return toast('Isi CFG.cloud dan CFG.preset di kode dulu untuk mengaktifkan QR.');
+  const b = e.target; b.disabled = true; b.textContent = 'Mengunggah…';
+  try {
+    const f = new FormData(); f.append('file', blob); f.append('upload_preset', CFG.preset);
+    const r = await fetch(`https://api.cloudinary.com/v1_1/${CFG.cloud}/image/upload`, { method: 'POST', body: f });
+    const j = await r.json(); if (!j.secure_url) throw 0;
+    const q = qrcode(0, 'M'); q.addData(j.secure_url.replace('/upload/', '/upload/fl_attachment/')); q.make();
+    $('#qrimg').src = q.createDataURL(8, 2); $('#qrv').hidden = false;
+  } catch (err) { toast('Gagal mengunggah. Cek koneksi internet dan pengaturan Cloudinary.'); }
+  b.disabled = false; b.textContent = 'Buat QR code';
+};
+$('#qrv').onclick = () => $('#qrv').hidden = true;
+
+cam();
+</script>
+</body>
+</html>
